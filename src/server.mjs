@@ -3,7 +3,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { deleteShared, pull, push, rename } from './actions.mjs'
+import { deleteShared, pull, push, rename, syncRemotes } from './actions.mjs'
 import { scanAll } from './scan.mjs'
 import { readTranscript, searchTranscript } from './transcript.mjs'
 
@@ -52,6 +52,10 @@ export function createServer() {
       const url = new URL(req.url, 'http://localhost')
       if (req.method === 'GET' && url.pathname === '/api/scan') {
         return send(res, 200, scanAll())
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/sync-remotes') {
+        return send(res, 200, await syncRemotes())
       }
 
       if (req.method === 'POST' && url.pathname === '/api/transcript') {

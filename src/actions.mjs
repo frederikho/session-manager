@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { slugify } from './parse.mjs'
 import { discoverLocations, discoverShared, encodeProjectDir } from './paths.mjs'
@@ -162,6 +164,52 @@ export function rename(session, requestedName) {
   }
 
   return { name: clean, dir: target }
+}
+
+/**
+ * Re-run bin/pull-remote.sh for every host already mirrored under remote/,
+ * so a refresh in the GUI picks up whatever changed since the last pull.
+ * bash/rsync/ssh only exist on the WSL side of a Windows setup, so this is a
+ * no-op there — the server that answers the GUI already runs inside WSL
+ * (see README's Scheduled Task setup), it's only a *native* Windows node
+ * process that has nothing to shell out to.
+ */
+export function syncRemotes() {
+  if (process.platform === 'win32') return { skipped: true, reason: 'Remote sync needs bash/rsync/ssh, not available on native Windows.', results: [] }
+
+  const projectDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+  const root = process.env.SESSION_MIRROR_ROOT || path.join(projectDir, 'remote')
+  const script = path.join(projectDir, 'bin', 'pull-remote.sh')
+
+  let hosts = []
+  try {
+    // A real directory here is an SSH pull (bin/pull-remote.sh) and needs re-running.
+    // A symlink is a live shared mount (e.g. a machine's own SessionEnd hook writing
+    // onto shared storage) that's already current the moment a session ends there —
+    // ssh-ing to a host of that name would just fail, so skip it.
+    hosts = fs.readdirSync(root).filter((name) => {
+      try {
+        const full = path.join(root, name)
+        return fs.statSync(full).isDirectory() && !fs.lstatSync(full).isSymbolicLink()
+      } catch {
+        return false
+      }
+    })
+  } catch {
+    return { skipped: true, reason: 'No remote/ mirror folder yet.', results: [] }
+  }
+
+  if (!hosts.length) return { skipped: true, reason: 'No mirrored hosts under remote/.', results: [] }
+
+  const runOne = (host) =>
+    new Promise((resolve) => {
+      execFile('bash', [script, host], { timeout: 60_000 }, (err, stdout, stderr) => {
+        if (err) resolve({ host, ok: false, error: err.killed ? 'Timed out after 60s.' : stderr.trim() || err.message })
+        else resolve({ host, ok: true })
+      })
+    })
+
+  return Promise.all(hosts.map(runOne)).then((results) => ({ skipped: false, results }))
 }
 
 /** Delete the OneDrive copy — this removes it from every machine. */

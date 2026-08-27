@@ -397,6 +397,17 @@ function renderLastRefresh() {
 }
 
 async function load() {
+  $('subtitle').textContent = 'Syncing remotes…'
+  try {
+    const sync = await api('/api/sync-remotes', {})
+    if (!sync.skipped) {
+      const failed = sync.results.filter((r) => !r.ok)
+      if (failed.length) console.warn('Remote sync failed for:', failed.map((r) => `${r.host} (${r.error})`).join('; '))
+    }
+  } catch (err) {
+    console.warn('Remote sync failed:', err.message)
+  }
+
   $('subtitle').textContent = 'Scanning…'
   try {
     state.data = await api('/api/scan')
