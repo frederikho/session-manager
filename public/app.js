@@ -39,9 +39,12 @@ const STATE_LABEL = {
   'remote-only': 'OneDrive only',
 }
 
+// What you asked, not how many records it took to answer: one prompt is one row of
+// conversation, and the assistant side is roughly a fixed multiple of it. Counting
+// replies instead just measures how tool-heavy a session was.
 function formatMessages(m) {
-  if (!m || !m.total) return '<span class="dim">—</span>'
-  return `<span title="${m.user} from you, ${m.assistant} in reply">${m.total}</span>`
+  if (!m || !m.user) return '<span class="dim">—</span>'
+  return `<span title="${m.user} from you, ${m.assistant} in reply — ${m.total} messages total">${m.user}</span>`
 }
 
 function formatSize(bytes) {

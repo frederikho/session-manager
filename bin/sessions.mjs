@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 
 import { createServer } from '../src/server.mjs'
 import { scanAll } from '../src/scan.mjs'
+import { readTranscript, searchTranscript } from '../src/transcript.mjs'
 
 const args = process.argv.slice(2)
 
@@ -20,11 +21,29 @@ function openBrowser(url) {
 if (args.includes('--help') || args.includes('-h')) {
   console.log(`sessions — browse, sync and delete Claude Code + Codex sessions
 
-  sessions                 start the GUI and open it in the browser
-  sessions --port 62841    use a specific port
-  sessions --no-open       start the server without opening a browser
-  sessions --list          print a summary to the terminal instead of the GUI
-  sessions --json          print the full scan as JSON
+  sessions                    start the GUI and open it in the browser
+  sessions --port 62841       use a specific port
+  sessions --no-open          start the server without opening a browser
+  sessions --list             print a summary to the terminal instead of the GUI
+  sessions --json             print the full scan as JSON
+
+  sessions get <id-or-prefix> print one session's transcript as JSON, found by
+                               full id or unambiguous prefix, across every
+                               location (local, WSL, SSH mirrors, shared).
+                               Trimmed by default: boilerplate messages are
+                               dropped, and the boilerplate + model fields are
+                               omitted entirely to save context.
+    --full                      disable trimming — include boilerplate + model
+    --from-idx <n>               only messages with idx >= n (see printed idx)
+    --to-idx <n>                 only messages with idx <= n
+    --from-time <iso>            only messages at/after this timestamp
+    --to-time <iso>               only messages at/before this timestamp
+                               (an idx or time window replaces the default
+                               head+tail sampling with the exact slice asked for)
+  sessions search <query>     full-text search across every session; prints
+                               compact per-session snippets, not full transcripts
+    --host <name>              only search sessions on this host
+    --limit <n>                 max sessions to return, most relevant first (default 20)
 `)
   process.exit(0)
 }
@@ -42,6 +61,90 @@ if (args.includes('--list') || args.includes('--json')) {
     console.log(`\n${data.sessions.length} sessions: ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ')}`)
     if (data.emptySkipped) console.log(`${data.emptySkipped} empty session${data.emptySkipped === 1 ? '' : 's'} hidden (opened, never used)`)
   }
+  process.exit(0)
+}
+
+/** Small, stable summary of a session — no raw file paths, no every-field dump. */
+function sessionSummary(s) {
+  return { id: s.id, host: s.host, agent: s.agent, title: s.title, cwd: s.cwd, project: s.project, updatedAt: s.updatedAt, messages: s.messages }
+}
+
+async function cmdGet(needle) {
+  if (!needle) {
+    console.error('Usage: sessions get <id-or-prefix>')
+    process.exit(1)
+  }
+  const data = scanAll()
+  const matches = data.sessions.filter((s) => s.id && s.id.startsWith(needle))
+  if (matches.length === 0) {
+    console.error(`No session found with id starting "${needle}".`)
+    process.exit(1)
+  }
+  if (matches.length > 1) {
+    console.error(`"${needle}" matches ${matches.length} sessions — pass a longer prefix to disambiguate:`)
+    console.error(JSON.stringify(matches.map(sessionSummary), null, 2))
+    process.exit(1)
+  }
+  const session = matches[0]
+  try {
+    const trim = !args.includes('--full')
+    const fromIdx = flag('from-idx', null)
+    const toIdx = flag('to-idx', null)
+    const fromTime = flag('from-time', null)
+    const toTime = flag('to-time', null)
+    const transcript = await readTranscript(session.file, session.agent, {
+      trim,
+      fromIdx: fromIdx != null ? Number(fromIdx) : undefined,
+      toIdx: toIdx != null ? Number(toIdx) : undefined,
+      fromTime: fromTime ?? undefined,
+      toTime: toTime ?? undefined,
+    })
+    console.log(JSON.stringify({ session: sessionSummary(session), transcript }, null, 2))
+  } catch (err) {
+    console.error(`Could not read transcript: ${err.message}`)
+    process.exit(1)
+  }
+}
+
+async function cmdSearch(query) {
+  if (!query || query.startsWith('--')) {
+    console.error('Usage: sessions search <query> [--host <name>] [--limit <n>]')
+    process.exit(1)
+  }
+  const needle = query.trim().toLowerCase()
+  const hostFilter = flag('host', null)
+  const limit = Number(flag('limit', 20))
+
+  const data = scanAll()
+  let targets = data.sessions.filter((s) => s.file)
+  if (hostFilter) targets = targets.filter((s) => s.host === hostFilter)
+
+  const found = []
+  let next = 0
+  const workers = Array.from({ length: 8 }, async () => {
+    while (next < targets.length) {
+      const session = targets[next++]
+      try {
+        const result = await searchTranscript(session.file, session.agent, needle)
+        if (result.hits) found.push({ ...sessionSummary(session), hits: result.hits, snippets: result.snippets.slice(0, 5) })
+      } catch {
+        /* unreadable transcript is simply not a match */
+      }
+    }
+  })
+  await Promise.all(workers)
+  found.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+  const truncated = found.length > limit
+  console.log(JSON.stringify({ query: needle, scanned: targets.length, matched: found.length, results: found.slice(0, limit), truncated }, null, 2))
+}
+
+if (args[0] === 'get') {
+  await cmdGet(args[1])
+  process.exit(0)
+}
+
+if (args[0] === 'search') {
+  await cmdSearch(args[1])
   process.exit(0)
 }
 

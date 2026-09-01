@@ -91,15 +91,33 @@ function codexMessage(rec) {
 
 /**
  * Streams a transcript and returns a readable message list. Very long
- * conversations keep their opening and their tail, with a gap marker between.
+ * conversations keep their opening and their tail, with a gap marker between
+ * — unless a window (by idx or by timestamp) is requested, in which case the
+ * window replaces that head+tail sampling entirely: the caller asked for an
+ * exact slice, not a representative one.
+ *
+ * `trim` (default true) drops boilerplate messages (injected preambles, meta
+ * noise) and the `model` key when it's null — both are default-on context
+ * savings for CLI consumers; pass `trim: false` for full fidelity.
+ *
+ * `idx` is assigned during the single streaming pass over every message,
+ * before any windowing or trimming, so it's a stable identifier: the same
+ * message gets the same idx regardless of what window or trim flags a later
+ * call uses.
  */
-export async function readTranscript(file, agent) {
+export async function readTranscript(file, agent, options = {}) {
+  const { trim = true, fromIdx, toIdx, fromTime, toTime } = options
+  const windowed = fromIdx != null || toIdx != null || fromTime != null || toTime != null
+  const fromTimeMs = fromTime != null ? Date.parse(fromTime) : null
+  const toTimeMs = toTime != null ? Date.parse(toTime) : null
+
   const stat = fs.statSync(file)
   const stream = fs.createReadStream(file, { encoding: 'utf8' })
   const lines = readline.createInterface({ input: stream, crlfDelay: Infinity })
 
   const head = []
   const tail = []
+  const windowMatches = []
   let dropped = 0
   let total = 0
 
@@ -116,6 +134,24 @@ export async function readTranscript(file, agent) {
     message.idx = total
     total += 1
 
+    if (trim && message.boilerplate) continue
+    // Once boilerplate:true messages are gone, every survivor reads false —
+    // a field with one possible value is pure noise here, so drop it too.
+    if (trim && 'boilerplate' in message) delete message.boilerplate
+    // A session is almost always one model throughout; per-message repetition
+    // of that one value is noise. --full keeps it for mixed-model sessions.
+    if (trim && 'model' in message) delete message.model
+
+    if (windowed) {
+      if (fromIdx != null && message.idx < fromIdx) continue
+      if (toIdx != null && message.idx > toIdx) continue
+      const atMs = message.at ? Date.parse(message.at) : null
+      if (fromTimeMs != null && (atMs == null || atMs < fromTimeMs)) continue
+      if (toTimeMs != null && (atMs == null || atMs > toTimeMs)) continue
+      windowMatches.push(message)
+      continue
+    }
+
     if (head.length < HEAD_KEEP) head.push(message)
     else {
       tail.push(message)
@@ -126,7 +162,8 @@ export async function readTranscript(file, agent) {
     }
   }
 
-  return { messages: [...head, ...tail], total, dropped, bytes: stat.size }
+  const messages = windowed ? windowMatches : [...head, ...tail]
+  return { messages, total, dropped: windowed ? 0 : dropped, bytes: stat.size }
 }
 
 /**

@@ -83,6 +83,27 @@ sessions --port 5000   # use a different port
 sessions --no-open     # don't launch a browser
 ```
 
+### Looking up a conversation from an agent
+
+Two subcommands exist specifically so another agent (Claude Code, Codex, ...) can pull
+one conversation, or search across all of them, without piping the entire `--json` scan
+through `jq` and without loading full transcripts it doesn't need:
+
+```
+sessions get <id-or-prefix>       # one session's transcript as JSON, by full id or prefix,
+                                   # searched across every location — local, WSL, SSH
+                                   # mirrors, shared. Errors with a candidate list if the
+                                   # prefix is ambiguous, never guesses.
+
+sessions search <query>           # full-text search across every session. Prints a
+  --host <name>                   # compact hit per session (title, host, up to 5
+  --limit <n>   (default 20)      # snippets) — not full transcripts, so results stay
+                                   # small even across many hosts and hits.
+```
+
+Both print nothing but the JSON result to stdout and exit — no server needs to be
+running first.
+
 ## Running it always (Linux, systemd)
 
 A user service starts the server at login and restarts it if it ever dies, so
