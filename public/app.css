@@ -200,6 +200,7 @@ td.num { text-align: right; color: var(--muted); font-variant-numeric: tabular-n
 .state.local-only { color: var(--muted); }
 .state.local-newer, .state.remote-newer { color: var(--warn); }
 .state.remote-only { color: var(--accent); }
+.state.mirror { color: var(--muted); font-style: italic; }
 
 .empty { color: var(--muted); padding: 30px 0; text-align: center; }
 
@@ -266,6 +267,9 @@ td.num { text-align: right; color: var(--muted); font-variant-numeric: tabular-n
 }
 .msg .part.tool b { color: var(--warn); }
 .msg.meta-msg { color: var(--muted); font-size: 12px; font-style: italic; }
+.msg.meta-msg.gap { text-align: center; border-top: 1px dashed var(--line); border-bottom: 1px dashed var(--line); padding: 6px 0; }
+.gap-load { margin-left: 6px; font: inherit; font-style: normal; font-size: 11px; color: var(--accent); background: none; border: 1px solid currentColor; border-radius: 4px; padding: 1px 6px; cursor: pointer; }
+.gap-load:disabled { opacity: .5; cursor: default; }
 .msg.tool-result pre {
   margin: 0;
   font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
@@ -332,7 +336,9 @@ td.num { text-align: right; color: var(--muted); font-variant-numeric: tabular-n
   opacity: 0.4;
 }
 
-.search-status { margin: 6px 2px 0; font-size: 12px; color: var(--muted); min-height: 15px; }
+.search-status { margin: 6px 2px 0; font-size: 12px; color: var(--muted); min-height: 15px; display: flex; align-items: center; gap: 8px; }
+.search-progress { display: inline-block; width: 120px; height: 4px; border-radius: 2px; background: var(--panel-2); overflow: hidden; flex: none; }
+.search-progress > span { display: block; height: 100%; background: var(--accent, #6a9); transition: width .15s linear; }
 .hits { margin-top: 6px; border-left: 2px solid var(--accent, #6a9); padding-left: 8px; }
 .hit-count { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
 .hit { font-size: 12px; line-height: 1.45; margin: 2px 0; cursor: pointer; border-radius: 4px; padding: 2px 4px; margin-left: -4px; transition: background .15s; }

@@ -22,7 +22,7 @@ if (args.includes('--help') || args.includes('-h')) {
   console.log(`sessions — browse, sync and delete Claude Code + Codex sessions
 
   sessions                    start the GUI and open it in the browser
-  sessions --port 62841       use a specific port
+  sessions --port 18789       use a specific port
   sessions --no-open          start the server without opening a browser
   sessions --list             print a summary to the terminal instead of the GUI
   sessions --json             print the full scan as JSON
@@ -148,10 +148,15 @@ if (args[0] === 'search') {
   process.exit(0)
 }
 
-// Above the kernel's ephemeral range (32768-60999), so an outgoing
+// Below Windows' dynamic port range (49152-65535, `netsh int ipv4 show
+// dynamicport tcp`) — a port inside that range can fall in one of Windows'
+// excluded sub-ranges (`netsh int ipv4 show excludedportrange protocol=tcp`,
+// often used by Hyper-V/WSL's own NAT), which silently breaks WSL's
+// localhost-forwarding for that port while everything else keeps working.
+// Also above the kernel's ephemeral range (32768-60999) so an outgoing
 // connection can never have taken it first, and clear of the ports dev
 // tools reach for by habit.
-const DEFAULT_PORT = 62841
+const DEFAULT_PORT = 18789
 
 const port = Number(flag('port', DEFAULT_PORT))
 const server = createServer()

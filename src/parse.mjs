@@ -174,8 +174,13 @@ export function parseClaudeSession(file, stat) {
   }
   const title = customTitle || aiTitle || promptTitle
 
+  // Newest first: the file's true last record (tail end), then the head's last —
+  // which covers small files, where readEdges returns no tail at all. Concatenating
+  // tail before head here would put the head window's last record (~byte 256 KB)
+  // first, stamping every transcript larger than the head window with a date from
+  // near its beginning.
   let updatedAt = null
-  for (const rec of [...tailRecords, ...headRecords].reverse()) {
+  for (const rec of [...headRecords, ...tailRecords].reverse()) {
     if (rec.timestamp) {
       updatedAt = rec.timestamp
       break
@@ -229,8 +234,9 @@ export function parseCodexSession(file, stat) {
     }
   }
 
+  // Newest first (see parseClaudeSession — tail end first, then the head's last).
   let updatedAt = null
-  for (const rec of [...tailRecords, ...headRecords].reverse()) {
+  for (const rec of [...headRecords, ...tailRecords].reverse()) {
     if (rec.timestamp) {
       updatedAt = rec.timestamp
       break

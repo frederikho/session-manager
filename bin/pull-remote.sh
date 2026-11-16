@@ -16,17 +16,24 @@ fi
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# Non-interactive: a GUI-triggered pull has no tty to answer a password or
+# host-key prompt, so fail fast with a clear error instead of hanging until
+# the caller's timeout kills us.
+ssh_opts="ssh -o ConnectTimeout=10 -o BatchMode=yes"
+
 for host in "$@"; do
   dest="$root/remote/$host"
   mkdir -p "$dest/claude" "$dest/codex"
 
   echo "→ $host: Claude transcripts"
   rsync -az --delete --prune-empty-dirs \
+    -e "$ssh_opts" \
     --include='*/' --include='*.jsonl' --exclude='*' \
     "$host:.claude/projects/" "$dest/claude/"
 
   echo "→ $host: Codex transcripts"
   rsync -az --delete --prune-empty-dirs \
+    -e "$ssh_opts" \
     --include='*/' --include='*.jsonl' --exclude='*' \
     "$host:.codex/sessions/" "$dest/codex/"
 

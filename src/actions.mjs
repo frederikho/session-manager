@@ -173,9 +173,14 @@ export function rename(session, requestedName) {
  * no-op there — the server that answers the GUI already runs inside WSL
  * (see README's Scheduled Task setup), it's only a *native* Windows node
  * process that has nothing to shell out to.
+ *
+ * Every outcome is reported, skip or failure alike, so the GUI can show why a
+ * mirror is still stale instead of silently pretending the pull happened.
  */
+const REMOTE_TIMEOUT = Number(process.env.SESSION_REMOTE_TIMEOUT) || 120_000
+
 export function syncRemotes() {
-  if (process.platform === 'win32') return { skipped: true, reason: 'Remote sync needs bash/rsync/ssh, not available on native Windows.', results: [] }
+  if (process.platform === 'win32') return { skipped: true, reason: 'remotes need bash/rsync/ssh, not available on native Windows', results: [] }
 
   const projectDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
   const root = process.env.SESSION_MIRROR_ROOT || path.join(projectDir, 'remote')
@@ -196,15 +201,15 @@ export function syncRemotes() {
       }
     })
   } catch {
-    return { skipped: true, reason: 'No remote/ mirror folder yet.', results: [] }
+    return { skipped: true, reason: 'no remote/ mirror folder yet', results: [] }
   }
 
-  if (!hosts.length) return { skipped: true, reason: 'No mirrored hosts under remote/.', results: [] }
+  if (!hosts.length) return { skipped: true, reason: 'no mirrored hosts under remote/', results: [] }
 
   const runOne = (host) =>
     new Promise((resolve) => {
-      execFile('bash', [script, host], { timeout: 60_000 }, (err, stdout, stderr) => {
-        if (err) resolve({ host, ok: false, error: err.killed ? 'Timed out after 60s.' : stderr.trim() || err.message })
+      execFile('bash', [script, host], { timeout: REMOTE_TIMEOUT }, (err, stdout, stderr) => {
+        if (err) resolve({ host, ok: false, error: err.killed ? `timed out after ${Math.round(REMOTE_TIMEOUT / 1000)}s` : stderr.trim() || err.message })
         else resolve({ host, ok: true })
       })
     })

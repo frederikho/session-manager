@@ -59,9 +59,11 @@ export function createServer() {
       }
 
       if (req.method === 'POST' && url.pathname === '/api/transcript') {
-        const { session } = await readBody(req)
+        const { session, fromIdx, toIdx } = await readBody(req)
         if (!session?.file) return send(res, 400, { error: 'No session given.' })
-        return send(res, 200, await readTranscript(session.file, session.agent))
+        // fromIdx/toIdx fetch a slice from the middle a long conversation omits.
+        const window = Number.isInteger(fromIdx) && Number.isInteger(toIdx) ? { fromIdx, toIdx, stopAfterWindow: true } : {}
+        return send(res, 200, await readTranscript(session.file, session.agent, window))
       }
 
       if (req.method === 'POST' && url.pathname === '/api/search') {
@@ -69,27 +71,67 @@ export function createServer() {
         const needle = String(q || '').trim().toLowerCase()
         if (needle.length < 2) return send(res, 400, { error: 'Type at least two characters.' })
 
+        // Streamed as NDJSON so the UI can show matches as they turn up and a
+        // progress estimate, instead of waiting for the slowest transcript.
+        // scanAll() sorts newest first, so the likeliest hits are searched first.
         const started = Date.now()
         const targets = scanAll().sessions.filter((s) => s.file)
-        const results = {}
+        const totalBytes = targets.reduce((sum, s) => sum + (s.size || 0), 0)
+
+        const abort = new AbortController()
+        res.on('close', () => abort.abort()) // the browser moved on to a newer query
+        res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' })
+        const emit = (event) => {
+          if (!abort.signal.aborted) res.write(`${JSON.stringify(event)}\n`)
+        }
+        emit({ type: 'start', query: needle, total: targets.length, totalBytes })
+
+        let doneBytes = 0
+        let doneFiles = 0
+        let matched = 0
+        let lastProgress = 0
+        const progress = (force = false) => {
+          const now = Date.now()
+          if (!force && now - lastProgress < 150) return
+          lastProgress = now
+          emit({ type: 'progress', doneBytes, totalBytes, doneFiles, total: targets.length })
+        }
 
         // Bounded concurrency: transcripts are I/O bound, but unbounded fan-out
         // over a hundred files just thrashes.
         let next = 0
         const workers = Array.from({ length: 8 }, async () => {
-          while (next < targets.length) {
+          while (next < targets.length && !abort.signal.aborted) {
             const session = targets[next++]
+            let counted = 0
             try {
-              const found = await searchTranscript(session.file, session.agent, needle)
-              if (found.hits) results[session.key] = found
+              const found = await searchTranscript(session.file, session.agent, needle, {
+                signal: abort.signal,
+                onBytes: (n) => {
+                  // Files may have grown since the scan; never count past their scanned size.
+                  const take = Math.max(0, Math.min(n, (session.size || 0) - counted))
+                  counted += take
+                  doneBytes += take
+                  progress()
+                },
+              })
+              if (found.hits && !abort.signal.aborted) {
+                matched += 1
+                emit({ type: 'hit', key: session.key, found })
+              }
             } catch {
               /* unreadable transcript is simply not a match */
             }
+            doneBytes += Math.max(0, (session.size || 0) - counted)
+            doneFiles += 1
+            progress()
           }
         })
         await Promise.all(workers)
 
-        return send(res, 200, { query: needle, results, scanned: targets.length, took: Date.now() - started })
+        progress(true)
+        emit({ type: 'done', matched, scanned: targets.length, took: Date.now() - started })
+        return res.end()
       }
 
       if (req.method === 'POST' && url.pathname === '/api/rename') {

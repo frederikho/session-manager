@@ -5,6 +5,7 @@ const state = {
   contentSearch: { query: '', results: null, running: false },
   detailedView: loadPref('detailedView', false),
   showHits: loadPref('showHits', true),
+  sortBy: loadPref('sortBy', 'relevance'), // 'relevance' | 'newest' — only matters while searching
   expandedHits: new Set(),
   hideSubagents: true,
   expanded: null,
@@ -37,6 +38,7 @@ const STATE_LABEL = {
   'local-newer': 'Local ahead',
   'remote-newer': 'OneDrive ahead',
   'remote-only': 'OneDrive only',
+  mirror: 'Mirror (read-only)',
 }
 
 // What you asked, not how many records it took to answer: one prompt is one row of
@@ -90,19 +92,107 @@ async function api(pathname, body) {
 function visibleSessions() {
   const { search, agent, location, status } = state.filters
   const needle = search.trim().toLowerCase()
-  return state.data.sessions.filter((s) => {
-    if (agent && s.agent !== agent) return false
-    if (location && s.locationId !== location) return false
-    if (status && s.status !== status) return false
-    if (state.hideSubagents && s.isSubagentThread) return false
-    if (!needle) return true
+  const content = state.contentSearch
+  const metaHits = []
+  const contentHits = []
+  for (const s of state.data.sessions) {
+    if (agent && s.agent !== agent) continue
+    if (location && s.locationId !== location) continue
+    if (status && s.status !== status) continue
+    if (state.hideSubagents && s.isSubagentThread) continue
+    if (!needle) {
+      metaHits.push(s)
+      continue
+    }
     const meta = [s.title, s.cwd, s.id, s.project, s.locationLabel].filter(Boolean).join(' ').toLowerCase()
-    if (meta.includes(needle)) return true
-    if (!state.showHits) return false
-    const content = state.contentSearch
-    if (content.running) return false // stale results only — show nothing until the new search settles
-    return content.query === needle && Boolean(content.results?.[s.key])
-  })
+    if (meta.includes(needle)) metaHits.push(s)
+    else if (state.showHits && content.query === needle && content.results?.[s.key]) contentHits.push(s)
+  }
+  if (!needle) return metaHits
+
+  // state.data.sessions is already newest first.
+  if (state.sortBy === 'newest') {
+    const order = new Map(state.data.sessions.map((s, i) => [s.key, i]))
+    return metaHits.concat(contentHits).sort((a, b) => order.get(a.key) - order.get(b.key))
+  }
+
+  // Relevance. While the full-text search is still streaming, rank only the
+  // instant title/path matches and append the rest in arrival order, so rows
+  // don't reshuffle under the cursor; the final ordering happens once it ends.
+  const byScore = (list, withContent) =>
+    list
+      .map((s) => ({ s, score: relevance(s, needle, withContent ? content.results?.[s.key] : null).score }))
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.s)
+  if (content.running) return byScore(metaHits, false).concat(contentHits)
+  return byScore(metaHits.concat(contentHits), true)
+}
+
+/**
+ * The hidden relevance rank. Every weight lives here so tuning is one edit;
+ * hover a result's title while searching to see how its score was built.
+ */
+const RANK = {
+  title: 6, // query appears in the session title
+  path: 2, // ...in the working directory / project
+  id: 10, // query is a prefix of the session id
+  wholeWord: 1.5, // multiplier on title/path when it is a whole word there
+  userHit: 2, // per log2 step of matching messages *you* wrote
+  agentHit: 1, // per log2 step of matching agent messages
+  substringOnly: 0.5, // text matches only inside longer words count this much
+  lengthDamp: 0.25, // how strongly long transcripts are damped
+  early: 1.5, // bonus when one of your first prompts mentions it
+  earlyWithin: 12, // ..."first" = within this many records
+  recency: 1.5, // bonus for a session updated just now...
+  halfLifeDays: 30, // ...halving every this many days
+}
+
+const WORD_CHAR = /[\p{L}\p{N}_]/u
+function wholeWordIn(lower, needle) {
+  for (let at = lower.indexOf(needle); at !== -1; at = lower.indexOf(needle, at + 1)) {
+    if (!WORD_CHAR.test(lower[at - 1] || '') && !WORD_CHAR.test(lower[at + needle.length] || '')) return true
+  }
+  return false
+}
+
+function relevance(s, needle, found) {
+  const parts = {}
+  const field = (name, text, weight) => {
+    const lower = String(text || '').toLowerCase()
+    if (lower.includes(needle)) parts[name] = weight * (wholeWordIn(lower, needle) ? RANK.wholeWord : 1)
+  }
+  field('title', s.title, RANK.title)
+  field('path', [s.cwd, s.project].filter(Boolean).join(' '), RANK.path)
+  if (String(s.id || '').toLowerCase().startsWith(needle)) parts.id = RANK.id
+
+  if (found?.hits) {
+    const r = found.rank || {}
+    const user = r.userHits || 0
+    const agentHits = found.hits - user
+    let text = RANK.userHit * Math.log2(1 + user) + RANK.agentHit * Math.log2(1 + agentHits)
+    const wordShare = r.wordHits != null ? r.wordHits / found.hits : 1
+    text *= RANK.substringOnly + (1 - RANK.substringOnly) * wordShare
+    text /= 1 + RANK.lengthDamp * Math.log2(1 + (r.records || 0) / 500)
+    parts.text = text
+    if (r.firstUserHitIdx != null && r.firstUserHitIdx < RANK.earlyWithin) parts.early = RANK.early
+  }
+
+  const ageDays = s.updatedAt ? (Date.now() - Date.parse(s.updatedAt)) / 864e5 : Infinity
+  if (Number.isFinite(ageDays)) parts.recent = RANK.recency * 0.5 ** (Math.max(0, ageDays) / RANK.halfLifeDays)
+
+  const score = Object.values(parts).reduce((a, b) => a + b, 0)
+  return { score, parts }
+}
+
+function rankTooltip(s) {
+  const needle = state.filters.search.trim().toLowerCase()
+  if (needle.length < 2) return ''
+  const found = state.contentSearch.query === needle ? state.contentSearch.results?.[s.key] : null
+  const { score, parts } = relevance(s, needle, found)
+  const detail = Object.entries(parts)
+    .map(([k, v]) => `${k} ${v.toFixed(2)}`)
+    .join(' + ')
+  return ` title="relevance ${score.toFixed(2)}${detail ? ` = ${detail}` : ''}"`
 }
 
 function renderStats() {
@@ -251,20 +341,24 @@ function renderTranscript(session) {
   if (entry.error) return `<div class="transcript error-text">${escapeHtml(entry.error)}</div>`
 
   const detailed = state.detailedView
-  const gap = entry.dropped
-    ? `<div class="msg meta-msg">… ${entry.dropped} messages in the middle not shown (${entry.total} total) …</div>`
-    : ''
 
-  // The head/tail split happens at index 60 in the raw list; the plain view drops
-  // messages, so place the gap marker by original index rather than by count.
+  // Long conversations load only their head and tail, plus whatever slices were
+  // fetched later (a search jump, or "load more"). Mark each hole between loaded
+  // ranges where it sits in the original numbering.
+  const gaps = rangeGaps(entry.ranges || [])
   const body = []
-  entry.messages.forEach((m, i) => {
-    if (gap && i === 60) body.push(gap)
-    const html = detailed ? renderMessage(m, m.idx ?? i) : renderPlainMessage(m, m.idx ?? i)
-    if (html) body.push(html)
-  })
+  let shown = 0
+  let g = 0
+  for (const m of entry.messages) {
+    while (g < gaps.length && m.idx > gaps[g].to) body.push(renderGap(session.key, gaps[g++]))
+    const html = detailed ? renderMessage(m, m.idx) : renderPlainMessage(m, m.idx)
+    if (html) {
+      body.push(html)
+      shown += 1
+    }
+  }
+  while (g < gaps.length) body.push(renderGap(session.key, gaps[g++]))
 
-  const shown = body.filter((h) => h !== gap).length
   const note = detailed
     ? `${entry.total} messages`
     : `${shown} turn${shown === 1 ? '' : 's'} shown · ${entry.total} records`
@@ -276,6 +370,82 @@ function renderTranscript(session) {
     </div>
     ${body.join('') || '<div class="loading">Nothing readable in this transcript.</div>'}
   </div>`
+}
+
+const LOAD_CHUNK = 200
+const JUMP_PAD = 40
+
+/** Sorted, merged [from, to] idx ranges. */
+function mergeRanges(ranges) {
+  const sorted = ranges.map((r) => [...r]).sort((a, b) => a[0] - b[0])
+  const out = []
+  for (const r of sorted) {
+    const last = out[out.length - 1]
+    if (last && r[0] <= last[1] + 1) last[1] = Math.max(last[1], r[1])
+    else out.push(r)
+  }
+  return out
+}
+
+function rangeGaps(ranges) {
+  const gaps = []
+  for (let i = 1; i < ranges.length; i++) {
+    if (ranges[i][0] > ranges[i - 1][1] + 1) gaps.push({ from: ranges[i - 1][1] + 1, to: ranges[i][0] - 1 })
+  }
+  return gaps
+}
+
+function renderGap(key, gap) {
+  const n = gap.to - gap.from + 1
+  const both = n > LOAD_CHUNK
+  const btn = (from, to, label) =>
+    `<button class="gap-load" data-gap-key="${escapeHtml(key)}" data-gap-from="${from}" data-gap-to="${to}">${label}</button>`
+  const buttons = both
+    ? `${btn(gap.from, gap.from + LOAD_CHUNK - 1, `↓ next ${LOAD_CHUNK}`)}${btn(gap.to - LOAD_CHUNK + 1, gap.to, `↑ previous ${LOAD_CHUNK}`)}`
+    : btn(gap.from, gap.to, 'load all')
+  return `<div class="msg meta-msg gap">… ${n} message${n === 1 ? '' : 's'} not loaded … ${buttons}</div>`
+}
+
+/** Records which idx ranges an initial (head + tail) load covers. */
+function initRanges(entry) {
+  if (!entry.messages?.length) return (entry.ranges = [])
+  if (!entry.dropped) return (entry.ranges = [[0, Math.max(0, entry.total - 1)]])
+  const head = entry.messages.slice(0, 60) // server-side HEAD_KEEP
+  const tail = entry.messages.slice(60)
+  entry.ranges = mergeRanges([
+    [0, head[head.length - 1].idx],
+    [tail.length ? tail[0].idx : entry.total, entry.total - 1],
+  ])
+}
+
+function isLoaded(entry, idx) {
+  return (entry.ranges || []).some(([a, b]) => idx >= a && idx <= b)
+}
+
+/** Fetch messages [from, to] and merge them into the cached transcript. */
+async function loadRange(key, from, to) {
+  const entry = state.transcripts.get(key)
+  const session = state.data.sessions.find((s) => s.key === key)
+  if (!entry || !session || entry.error) return
+  from = Math.max(0, from)
+  to = Math.min(entry.total - 1, to)
+  if (to < from) return
+  const slice = await api('/api/transcript', { session, fromIdx: from, toIdx: to })
+  const byIdx = new Map(entry.messages.map((m) => [m.idx, m]))
+  for (const m of slice.messages) byIdx.set(m.idx, m)
+  entry.messages = [...byIdx.values()].sort((a, b) => a.idx - b.idx)
+  entry.ranges = mergeRanges([...entry.ranges, [from, to]])
+}
+
+/** Re-render without losing the reader's place inside an open transcript. */
+function renderRowsKeepingScroll() {
+  const before = document.querySelector('.transcript')
+  const top = before ? before.scrollTop : 0
+  const pageY = window.scrollY
+  renderRows()
+  const after = document.querySelector('.transcript')
+  if (after) after.scrollTop = top
+  window.scrollTo(0, pageY)
 }
 
 function renderMachineBadge(s) {
@@ -318,7 +488,7 @@ function renderRows() {
         <td class="col-check"><input type="checkbox" data-key="${s.key}" ${checked}></td>
         <td class="col-expand"><button class="expander ${open ? 'open' : ''}" data-expand="${s.key}" title="Show conversation">▶</button></td>
         <td>
-          <div class="title"><span class="tag ${s.agent}">${s.agent}</span>${escapeHtml(s.title)}</div>
+          <div class="title"${rankTooltip(s)}><span class="tag ${s.agent}">${s.agent}</span>${escapeHtml(s.title)}</div>
           <div class="meta">
             <code class="sid">${escapeHtml(s.id)}</code><button class="copy-id" data-copy="${escapeHtml(s.id)}" title="Copy session id">⧉</button>
             ${escapeHtml(s.cwd || s.project || '')}${sharedNote ? ` · ${escapeHtml(sharedNote)}` : ''}
@@ -338,18 +508,24 @@ function renderRows() {
     .join('')
 
   $('rows').innerHTML = rows
-  const cs = state.contentSearch
-  const status = $('search-status')
-  if (status) {
-    if (cs.running) status.textContent = 'Searching every transcript…'
-    else if (cs.query && cs.results) {
-      const n = Object.keys(cs.results).length
-      status.textContent = `${n} session${n === 1 ? '' : 's'} contain "${cs.query}"${cs.took ? ` · ${cs.took} ms` : ''}`
-    } else status.textContent = ''
-  }
-  $('empty').hidden = sessions.length > 0
+  renderSearchStatus()
+  $('empty').hidden = sessions.length > 0 || state.contentSearch.running
   $('select-all').checked = sessions.length > 0 && sessions.every((s) => state.selected.has(s.key))
   renderActionBar()
+}
+
+function renderSearchStatus() {
+  const cs = state.contentSearch
+  const status = $('search-status')
+  if (!status) return
+  const n = Object.keys(cs.results || {}).length
+  const found = `${n} session${n === 1 ? '' : 's'}`
+  if (cs.running) {
+    const pct = cs.totalBytes ? Math.min(99, Math.floor((100 * cs.doneBytes) / cs.totalBytes)) : 0
+    status.innerHTML = `<span class="search-progress"><span style="width:${pct}%"></span></span>Searching every transcript… ${pct}%${n ? ` · ${found} so far` : ''}`
+  } else if (cs.query && cs.results) {
+    status.textContent = `${found} contain "${cs.query}"${cs.took ? ` · ${cs.took} ms` : ''}`
+  } else status.textContent = ''
 }
 
 /** Escapes `text`, then wraps every occurrence of `needle` in a <mark>. */
@@ -399,16 +575,32 @@ function renderLastRefresh() {
   el.textContent = text
 }
 
+/** One-line summary of the remote pull that just ran, or null when nothing to say. */
+function remoteSyncNote(sync) {
+  if (!sync) return null
+  if (sync.skipped) return { text: sync.reason || 'remotes not synced' }
+  const total = sync.results.length
+  if (!total) return null
+  const failed = sync.results.filter((r) => !r.ok)
+  if (!failed.length) return { text: `remotes synced (${total}/${total})` }
+  return {
+    text: `remotes synced (${total - failed.length}/${total})`,
+    failed: failed.map((f) => `${f.host}: ${f.error}`).join(' · '),
+  }
+}
+
 async function load() {
   $('subtitle').textContent = 'Syncing remotes…'
+  let sync = null
   try {
-    const sync = await api('/api/sync-remotes', {})
-    if (!sync.skipped) {
-      const failed = sync.results.filter((r) => !r.ok)
-      if (failed.length) console.warn('Remote sync failed for:', failed.map((r) => `${r.host} (${r.error})`).join('; '))
-    }
+    sync = await api('/api/sync-remotes', {})
   } catch (err) {
     console.warn('Remote sync failed:', err.message)
+  }
+  const remoteNote = remoteSyncNote(sync)
+  if (remoteNote?.failed) {
+    console.warn('Remote sync failed:', remoteNote.failed)
+    toast(`Remote sync failed — ${remoteNote.failed}`, true)
   }
 
   $('subtitle').textContent = 'Scanning…'
@@ -416,9 +608,8 @@ async function load() {
     state.data = await api('/api/scan')
     state.lastRefresh = Date.now()
     const shared = state.data.shared
-    $('subtitle').textContent = `${state.data.locations.length} locations · shared: ${shared.claude ? 'claude-sessions' : 'no claude folder'}, ${
-      shared.codex ? 'codex/sessions' : 'no codex folder'
-    }`
+    const sharedText = `shared: ${shared.claude ? 'claude-sessions' : 'no claude folder'}, ${shared.codex ? 'codex/sessions' : 'no codex folder'}`
+    $('subtitle').textContent = `${state.data.locations.length} locations · ${sharedText}${remoteNote ? ` · ${remoteNote.text}` : ''}`
     const live = new Set(state.data.sessions.map((s) => s.key))
     for (const key of [...state.selected]) if (!live.has(key)) state.selected.delete(key)
     for (const key of [...state.transcripts.keys()]) if (!live.has(key)) state.transcripts.delete(key)
@@ -597,12 +788,7 @@ function scrollToMessage(key, idx) {
         setTimeout(() => doScroll(attempt + 1), 100)
         return
       }
-      // Very long conversations only load their head and tail; a hit in between
-      // has nothing to scroll to, so say so rather than appearing to do nothing.
-      const entry = state.transcripts.get(key)
-      if (entry?.dropped) {
-        toast(`That match is inside the ${entry.dropped} messages omitted from the middle of this conversation.`, true)
-      }
+      toast('Could not find that match in the transcript — it may have changed since the search.', true)
       return
     }
     document.querySelectorAll('.msg-highlight').forEach((e) => e.classList.remove('msg-highlight'))
@@ -637,13 +823,23 @@ async function toggleExpand(key, scrollToIdx) {
   if (!state.transcripts.has(key)) {
     const session = state.data.sessions.find((s) => s.key === key)
     try {
-      state.transcripts.set(key, await api('/api/transcript', { session }))
+      const entry = await api('/api/transcript', { session })
+      initRanges(entry)
+      state.transcripts.set(key, entry)
     } catch (err) {
       state.transcripts.set(key, { error: err.message })
     }
     if (state.expanded === key) renderRows()
   }
-  if (scrollToIdx != null) scrollToMessage(key, scrollToIdx)
+  if (scrollToIdx == null) return
+  // A match in the omitted middle of a long conversation: fetch the stretch
+  // around it first, so there is something to scroll to.
+  const entry = state.transcripts.get(key)
+  if (entry && !entry.error && !isLoaded(entry, scrollToIdx)) {
+    await loadRange(key, scrollToIdx - JUMP_PAD, scrollToIdx + JUMP_PAD)
+    if (state.expanded === key) renderRows()
+  }
+  scrollToMessage(key, scrollToIdx)
 }
 
 async function copyId(id, button) {
@@ -665,6 +861,16 @@ async function copyId(id, button) {
 }
 
 $('rows').addEventListener('click', (event) => {
+  const gapLoad = event.target.closest('[data-gap-from]')
+  if (gapLoad) {
+    gapLoad.disabled = true
+    gapLoad.textContent = 'loading…'
+    const { gapKey, gapFrom, gapTo } = gapLoad.dataset
+    loadRange(gapKey, Number(gapFrom), Number(gapTo))
+      .then(renderRowsKeepingScroll)
+      .catch((err) => toast(err.message, true))
+    return
+  }
   const hitToggle = event.target.closest('[data-hit-toggle]')
   if (hitToggle) {
     const key = hitToggle.dataset.hitToggle
@@ -725,20 +931,71 @@ $('actionbar').addEventListener('click', (event) => {
 })
 
 let searchTimer = null
-let searchToken = 0
+let searchAbort = null
+let renderPending = null
+
+/** Coalesce bursts of streamed hits into one table rebuild. */
+function scheduleRender() {
+  if (renderPending) return
+  renderPending = setTimeout(() => {
+    renderPending = null
+    renderRows()
+  }, 120)
+}
+
+function cancelContentSearch() {
+  searchAbort?.abort()
+  searchAbort = null
+}
 
 async function runContentSearch(needle) {
-  const token = ++searchToken
-  state.contentSearch.running = true
+  cancelContentSearch()
+  const abort = new AbortController()
+  searchAbort = abort
+  const cs = { query: needle, results: {}, running: true, doneBytes: 0, totalBytes: 0, took: null }
+  state.contentSearch = cs
   renderRows()
+
   try {
-    const found = await api('/api/search', { q: needle })
-    if (token !== searchToken) return // a newer query already went out
-    state.contentSearch = { query: needle, results: found.results, running: false, took: found.took }
+    const res = await fetch('/api/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ q: needle }),
+      signal: abort.signal,
+    })
+    if (!res.ok || !res.body) throw new Error(res.statusText)
+
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let nl
+      while ((nl = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, nl)
+        buffer = buffer.slice(nl + 1)
+        if (!line) continue
+        const event = JSON.parse(line)
+        if (event.type === 'start') cs.totalBytes = event.totalBytes
+        else if (event.type === 'progress') {
+          cs.doneBytes = event.doneBytes
+          renderSearchStatus()
+        } else if (event.type === 'hit') {
+          cs.results[event.key] = event.found
+          scheduleRender()
+        } else if (event.type === 'done') cs.took = event.took
+      }
+    }
   } catch {
-    if (token !== searchToken) return
-    state.contentSearch = { query: needle, results: {}, running: false }
+    if (abort.signal.aborted) return // a newer query took over
   }
+  if (state.contentSearch !== cs) return
+  cs.running = false
+  searchAbort = null
+  clearTimeout(renderPending)
+  renderPending = null
   renderRows()
 }
 
@@ -749,13 +1006,20 @@ $('search').addEventListener('input', (e) => {
 
   clearTimeout(searchTimer)
   if (needle.length < 2) {
-    searchToken++
+    cancelContentSearch()
     state.contentSearch = { query: '', results: null, running: false }
     renderRows()
     return
   }
+  // Title/path matches show right away; the full-text results of the previous
+  // query no longer apply, so drop them until the new search streams in.
+  if (state.contentSearch.query !== needle) {
+    cancelContentSearch()
+    state.contentSearch = { query: '', results: null, running: false }
+  }
   renderRows()
-  // Scanning every transcript costs about a second, so wait for a pause in typing.
+  if (state.contentSearch.query === needle) return // e.g. only whitespace changed
+  // Wait for a pause in typing before scanning every transcript.
   searchTimer = setTimeout(() => runContentSearch(needle), 350)
 })
 for (const [id, key] of [['filter-agent', 'agent'], ['filter-location', 'location'], ['filter-status', 'status']]) {
@@ -779,9 +1043,15 @@ $('show-hits').addEventListener('change', (e) => {
   savePref('showHits', state.showHits)
   renderRows()
 })
+$('sort-by').addEventListener('change', (e) => {
+  state.sortBy = e.target.value
+  savePref('sortBy', state.sortBy)
+  renderRows()
+})
 $('refresh').addEventListener('click', load)
 
 $('detailed-view').checked = state.detailedView
 $('show-hits').checked = state.showHits
+$('sort-by').value = state.sortBy
 load()
 setInterval(renderLastRefresh, 5000)

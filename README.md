@@ -7,7 +7,7 @@ OneDrive folder — showing which ones are backed up and letting you sync, resto
 sessions
 ```
 
-That starts a local server on `http://127.0.0.1:62841` and opens it in your browser.
+That starts a local server on `http://127.0.0.1:18789` and opens it in your browser.
 
 ## What it scans
 
@@ -30,11 +30,16 @@ installed inside the distro.
 location — listed, counted and searched alongside the local ones:
 
 ```
-bin/pull-remote.sh solar-panels-h
+bin/pull-remote.sh solar-panels-h-cmd
 ```
 
 Run it on a timer to keep the mirror fresh; transcripts are append-only, so repeat
-syncs transfer only what was added. The mirror is never a restore target — the tool
+syncs transfer only what was added. The GUI also runs it for every mirrored host each
+time the page loads or you hit Refresh, and reports the outcome in the header —
+`remotes synced (n/n)`, or a toast naming the host and the SSH/rsync error when a pull
+fails, times out (`SESSION_REMOTE_TIMEOUT`, ms, default 120000) or was skipped. Pulls
+are non-interactive (`BatchMode=yes`), so they fail fast rather than waiting on a
+password prompt they can never answer. The mirror is never a restore target — the tool
 refuses, because the next sync would overwrite anything written there. Set
 `SESSION_MIRROR_ROOT` to keep the mirrors outside the project folder. Override the shared folders with `CLAUDE_SESSION_SYNC_ROOT`
 and `CODEX_SESSION_SYNC_ROOT` on machines with unusual OneDrive paths.
@@ -107,7 +112,7 @@ running first.
 ## Running it always (Linux, systemd)
 
 A user service starts the server at login and restarts it if it ever dies, so
-`http://127.0.0.1:62841/` is simply always there:
+`http://127.0.0.1:18789/` is simply always there:
 
 ```
 systemctl --user status session-manager     # is it up?

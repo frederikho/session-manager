@@ -8,7 +8,7 @@ import { discoverLocations, discoverShared } from './paths.mjs'
 
 const CACHE_FILE = path.join(os.homedir(), '.session-manager-cache.json')
 // Bump whenever the parsers change what they extract, so stale entries are re-parsed.
-const PARSER_VERSION = 5
+const PARSER_VERSION = 6
 
 function loadCache() {
   try {
@@ -293,7 +293,9 @@ export function scanAll() {
     if (remote) matchedShared.add(remote.key)
     return {
       ...session,
-      status: compare(session, remote),
+      // Read-only mirrors aren't sync targets; "Not synced" there would imply
+      // an action the tool refuses. Say what the row is instead.
+      status: session.readOnly && !remote ? 'mirror' : compare(session, remote),
       shared: remote
         ? { key: remote.key, name: remote.name, dir: remote.dir, file: remote.file, size: remote.size, savedAt: remote.savedAt }
         : null,

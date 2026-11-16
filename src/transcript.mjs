@@ -106,7 +106,7 @@ function codexMessage(rec) {
  * call uses.
  */
 export async function readTranscript(file, agent, options = {}) {
-  const { trim = true, fromIdx, toIdx, fromTime, toTime } = options
+  const { trim = true, fromIdx, toIdx, fromTime, toTime, stopAfterWindow = false } = options
   const windowed = fromIdx != null || toIdx != null || fromTime != null || toTime != null
   const fromTimeMs = fromTime != null ? Date.parse(fromTime) : null
   const toTimeMs = toTime != null ? Date.parse(toTime) : null
@@ -144,7 +144,16 @@ export async function readTranscript(file, agent, options = {}) {
 
     if (windowed) {
       if (fromIdx != null && message.idx < fromIdx) continue
-      if (toIdx != null && message.idx > toIdx) continue
+      if (toIdx != null && message.idx > toIdx) {
+        // idx only grows, so with no time filter nothing later can match. The GUI
+        // already knows the total and skips parsing the rest of a large file; the
+        // CLI keeps going because callers read `total` to size the session.
+        if (stopAfterWindow && fromTimeMs == null && toTimeMs == null) {
+          stream.destroy()
+          break
+        }
+        continue
+      }
       const atMs = message.at ? Date.parse(message.at) : null
       if (fromTimeMs != null && (atMs == null || atMs < fromTimeMs)) continue
       if (toTimeMs != null && (atMs == null || atMs > toTimeMs)) continue
@@ -180,6 +189,18 @@ function spokenText(message) {
     .join('\n')
 }
 
+const WORD_CHAR = /[\p{L}\p{N}_]/u
+
+/** Whether `needle` occurs in `lower` as a whole word, not inside a longer one. */
+function hasWholeWord(lower, needle) {
+  for (let at = lower.indexOf(needle); at !== -1; at = lower.indexOf(needle, at + 1)) {
+    const before = at > 0 ? lower[at - 1] : ''
+    const after = lower[at + needle.length] || ''
+    if (!WORD_CHAR.test(before) && !WORD_CHAR.test(after)) return true
+  }
+  return false
+}
+
 function snippetAround(text, needle, pad = 90) {
   const at = text.toLowerCase().indexOf(needle)
   if (at === -1) return clip(text, pad * 2)
@@ -193,15 +214,35 @@ function snippetAround(text, needle, pad = 90) {
  * JSON.parse on lines that already contain the needle, so a miss costs little
  * more than a substring scan of the file.
  */
-export async function searchTranscript(file, agent, needle, { maxSnippets = 200 } = {}) {
+export async function searchTranscript(file, agent, needle, { maxSnippets = 200, onBytes, signal } = {}) {
   const stream = fs.createReadStream(file, { encoding: 'utf8' })
   const lines = readline.createInterface({ input: stream, crlfDelay: Infinity })
+
+  // Byte-level progress, so one huge transcript doesn't freeze the progress bar
+  // until it is finished.
+  if (onBytes) {
+    let seen = 0
+    stream.on('data', () => {
+      onBytes(stream.bytesRead - seen)
+      seen = stream.bytesRead
+    })
+  }
 
   let hits = 0
   let idx = 0
   const snippets = []
+  // Ranking signals: the UI turns these into a relevance score, so they are
+  // raw counts rather than a score — the weighting lives in one place there.
+  let userHits = 0
+  let wordHits = 0
+  let firstHitIdx = null
+  let firstUserHitIdx = null
 
   for await (const line of lines) {
+    if (signal?.aborted) {
+      stream.destroy()
+      break
+    }
     if (!line) continue
     let rec
     try {
@@ -218,12 +259,19 @@ export async function searchTranscript(file, agent, needle, { maxSnippets = 200 
     if (!line.toLowerCase().includes(needle)) continue
     if (message.boilerplate) continue // hidden in the plain view, so never a jump target
     const text = spokenText(message)
-    if (!text.toLowerCase().includes(needle)) continue
+    const lower = text.toLowerCase()
+    if (!lower.includes(needle)) continue
     hits += 1
+    if (message.role === 'user') {
+      userHits += 1
+      if (firstUserHitIdx == null) firstUserHitIdx = cur
+    }
+    if (firstHitIdx == null) firstHitIdx = cur
+    if (hasWholeWord(lower, needle)) wordHits += 1
     if (snippets.length < maxSnippets) {
       snippets.push({ role: message.role, at: message.at || null, idx: cur, text: snippetAround(text, needle) })
     }
   }
 
-  return { hits, snippets }
+  return { hits, snippets, rank: { userHits, wordHits, firstHitIdx, firstUserHitIdx, records: idx } }
 }
