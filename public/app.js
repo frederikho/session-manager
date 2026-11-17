@@ -589,40 +589,77 @@ function remoteSyncNote(sync) {
   }
 }
 
-async function load() {
-  $('subtitle').textContent = 'Syncing remotes…'
+let lastRemoteNote = null
+let loadToken = 0
+
+/** Fetch the scan and redraw everything that depends on it. */
+async function scan() {
+  state.data = await api('/api/scan')
+  state.lastRefresh = Date.now()
+  const live = new Set(state.data.sessions.map((s) => s.key))
+  for (const key of [...state.selected]) if (!live.has(key)) state.selected.delete(key)
+  for (const key of [...state.transcripts.keys()]) if (!live.has(key)) state.transcripts.delete(key)
+  for (const key of [...state.expandedHits]) if (!live.has(key)) state.expandedHits.delete(key)
+  if (state.expanded && !live.has(state.expanded)) state.expanded = null
+  renderStats()
+  renderLocationFilter()
+  renderRowsKeepingScroll()
+  renderLastRefresh()
+}
+
+function renderSubtitle(extra) {
+  if (!state.data) return
+  const shared = state.data.shared
+  const sharedText = `shared: ${shared.claude ? 'claude-sessions' : 'no claude folder'}, ${shared.codex ? 'codex/sessions' : 'no codex folder'}`
+  const parts = [`${state.data.locations.length} locations`, sharedText, extra || lastRemoteNote?.text].filter(Boolean)
+  $('subtitle').textContent = parts.join(' · ')
+}
+
+/**
+ * Show what is already on disk first, then pull the SSH mirrors in the
+ * background and rescan. Waiting for the remotes first left the page blank
+ * for seconds — or up to the SSH timeout when a host is unreachable.
+ */
+async function load({ syncRemotes = true } = {}) {
+  const token = ++loadToken
+  if (!state.data) {
+    $('subtitle').textContent = 'Scanning…'
+    $('rows').innerHTML = '<tr class="loading-row"><td colspan="8"><span class="spinner"></span>Loading sessions…</td></tr>'
+    $('empty').hidden = true
+  }
+  try {
+    await scan()
+  } catch (err) {
+    $('subtitle').textContent = 'Scan failed'
+    if (!state.data) $('rows').innerHTML = ''
+    toast(err.message, true)
+    return
+  }
+  if (token !== loadToken) return
+  renderSubtitle(syncRemotes ? 'syncing remotes…' : null)
+  if (!syncRemotes) return
+
   let sync = null
   try {
     sync = await api('/api/sync-remotes', {})
   } catch (err) {
     console.warn('Remote sync failed:', err.message)
   }
-  const remoteNote = remoteSyncNote(sync)
-  if (remoteNote?.failed) {
-    console.warn('Remote sync failed:', remoteNote.failed)
-    toast(`Remote sync failed — ${remoteNote.failed}`, true)
+  if (token !== loadToken) return
+  lastRemoteNote = remoteSyncNote(sync)
+  if (lastRemoteNote?.failed) {
+    console.warn('Remote sync failed:', lastRemoteNote.failed)
+    toast(`Remote sync failed — ${lastRemoteNote.failed}`, true)
   }
-
-  $('subtitle').textContent = 'Scanning…'
-  try {
-    state.data = await api('/api/scan')
-    state.lastRefresh = Date.now()
-    const shared = state.data.shared
-    const sharedText = `shared: ${shared.claude ? 'claude-sessions' : 'no claude folder'}, ${shared.codex ? 'codex/sessions' : 'no codex folder'}`
-    $('subtitle').textContent = `${state.data.locations.length} locations · ${sharedText}${remoteNote ? ` · ${remoteNote.text}` : ''}`
-    const live = new Set(state.data.sessions.map((s) => s.key))
-    for (const key of [...state.selected]) if (!live.has(key)) state.selected.delete(key)
-    for (const key of [...state.transcripts.keys()]) if (!live.has(key)) state.transcripts.delete(key)
-    for (const key of [...state.expandedHits]) if (!live.has(key)) state.expandedHits.delete(key)
-    if (state.expanded && !live.has(state.expanded)) state.expanded = null
-    renderStats()
-    renderLocationFilter()
-    renderRows()
-    renderLastRefresh()
-  } catch (err) {
-    $('subtitle').textContent = 'Scan failed'
-    toast(err.message, true)
+  // Only rescan if a mirror actually ran; otherwise nothing on disk changed.
+  if (sync?.results?.some((r) => r.ok)) {
+    try {
+      await scan()
+    } catch (err) {
+      toast(err.message, true)
+    }
   }
+  if (token === loadToken) renderSubtitle()
 }
 
 /**
@@ -733,7 +770,7 @@ async function runAction(action) {
   }
 
   state.selected.clear()
-  await load()
+  await load({ syncRemotes: false })
 }
 
 /** Remove any highlight spans left over from a previous jump. */
@@ -1048,7 +1085,7 @@ $('sort-by').addEventListener('change', (e) => {
   savePref('sortBy', state.sortBy)
   renderRows()
 })
-$('refresh').addEventListener('click', load)
+$('refresh').addEventListener('click', () => load())
 
 $('detailed-view').checked = state.detailedView
 $('show-hits').checked = state.showHits
