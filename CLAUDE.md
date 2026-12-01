@@ -57,15 +57,18 @@ transcripts are stranded there:
 sudo bin/pull-wsl-offline.sh [host]      # host defaults to windows-wsl
 ```
 
-It finds the Windows partition, attaches every `ext4.vhdx` under
-`Users/*/AppData/Local/Packages/`, and rsyncs each distro user's
+It attaches every `ext4.vhdx` it finds on the Windows partition (under
+`Users/*/AppData/Local/`) and, for distros moved to another drive, in
+`<drive>/WSL/<name>/` on any mounted NTFS drive, then rsyncs each distro user's
 `.claude/projects` and `.codex/sessions` into `remote/<host>/`, where the normal
-mirror discovery picks them up. Set `WINDOWS_PART=/dev/nvmeXnYpZ` if the
-autodetection guesses wrong.
+mirror discovery picks them up. Set `WSL_IMAGE=/path/to/ext4.vhdx` to name the
+image yourself, or `WINDOWS_PART=/dev/nvmeXnYpZ` if the partition is guessed wrong.
 
-Read-only at every layer (NTFS `ro`, `qemu-nbd --read-only`, ext4 `ro,noload` so a
-dirty journal is read instead of replayed) and it never `--delete`s, so it cannot
-damage the Windows install and cannot shrink the mirror. It is still a fallback:
+Read-only at every layer (Windows NTFS `ro`, `qemu-nbd --read-only`, ext4
+`ro,noload` so a dirty journal is left unreplayed; a VHDX with a pending log is
+replayed into a temporary overlay by `bin/vhdx-overlay.py`, never into the image)
+and it never `--delete`s or overwrites a newer file, so it cannot damage the
+Windows install and cannot shrink the mirror. It is still a fallback:
 the intended mechanism is the WSL-side `SessionEnd` hook in
 `SETUP-WSL-SESSION-SYNC.md` on the shared partition, which copies transcripts out
 while the distro is running.

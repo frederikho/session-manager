@@ -1,5 +1,5 @@
 # Registers a Scheduled Task that starts the session manager at logon and
-# restarts it if it ever dies, so http://127.0.0.1:62841/ is simply always
+# restarts it if it ever dies, so http://127.0.0.1:18789/ is simply always
 # there — the Windows equivalent of the systemd user service (see README).
 #
 # Node itself isn't installed for native Windows on this machine, only
@@ -37,8 +37,11 @@ $wslRepoRoot = "/mnt/$driveLetter$restOfPath"
 # string means a literal ").
 $q = [char]34
 $vbsPath = Join-Path $repoRoot 'bin\run-hidden.vbs'
-$bashCmd = "node $wslRepoRoot/bin/sessions.mjs --no-open"
-$runLine = "$wsl -d $distro -- bash -lc $q$bashCmd$q"
+# The server itself is the systemd user service inside WSL (Ubuntu has
+# systemd=true). This task only keeps a wsl.exe session open so the WSL VM
+# is not idle-shut-down (which would stop the service). Do NOT launch a
+# second node here: it hits EADDRINUSE, exits, and lets the VM die.
+$runLine = "$wsl -d $distro --exec sleep infinity"
 $runLineEscaped = $runLine.Replace([string]$q, "$q$q")
 $vbsLines = @(
   "Set shell = CreateObject(${q}WScript.Shell${q})"
@@ -63,4 +66,4 @@ Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
 Write-Host "Registered scheduled task '$taskName'."
 Write-Host "Starting it now..."
 Start-ScheduledTask -TaskName $taskName
-Write-Host "Done. http://127.0.0.1:62841/ will come up at every logon."
+Write-Host "Done. http://127.0.0.1:18789/ will come up at every logon."
