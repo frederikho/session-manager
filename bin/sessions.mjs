@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process'
 
+import { applyImport, ImportStop, planImport } from '../src/importSession.mjs'
 import { createServer } from '../src/server.mjs'
 import { scanAll } from '../src/scan.mjs'
 import { readTranscript, searchTranscript } from '../src/transcript.mjs'
@@ -40,6 +41,13 @@ if (args.includes('--help') || args.includes('-h')) {
     --to-time <iso>               only messages at/before this timestamp
                                (an idx or time window replaces the default
                                head+tail sampling with the exact slice asked for)
+  sessions import <id-or-prefix> [--cwd <folder>]
+                               make a conversation from another machine's mirror
+                               resumable here. Run it on the machine you are moving
+                               TO. Never overwrites work: a copy that is behind is
+                               updated (after a backup), one that is the same or
+                               ahead is left alone, and if both sides continued it
+                               stops and changes nothing.
   sessions search <query>     full-text search across every session; prints
                                compact per-session snippets, not full transcripts
     --host <name>              only search sessions on this host
@@ -136,6 +144,50 @@ async function cmdSearch(query) {
   found.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
   const truncated = found.length > limit
   console.log(JSON.stringify({ query: needle, scanned: targets.length, matched: found.length, results: found.slice(0, limit), truncated }, null, 2))
+}
+
+const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
+const when = (iso) => (iso ? new Date(iso).toLocaleString() : 'unknown time')
+
+function describeSide(label, side) {
+  const n = side.count
+  return `  ${label}: ${n} new message${n === 1 ? '' : 's'}, last ${when(side.lastAt)}${side.firstPrompt ? `; first: "${side.firstPrompt}"` : ''}`
+}
+
+async function cmdImport(needle) {
+  if (!needle || needle.startsWith('--')) {
+    console.error('Usage: sessions import <id-or-prefix> [--cwd <folder>]')
+    process.exit(1)
+  }
+  try {
+    const plan = await planImport(needle, { cwd: flag('cwd', undefined) })
+    const { backupDir } = applyImport(plan)
+    console.log(`"${plan.title}"  ${plan.source.host} → this machine`)
+    console.log(`Folder: ${plan.destination.cwd}`)
+    console.log(`Last message in source: ${when(plan.source.lastAt)}`)
+    if (plan.action === 'copy') console.log('Copied. No earlier copy here.')
+    else if (plan.action === 'update') console.log(`Updated. Backup: ${backupDir}`)
+    else if (plan.ahead) console.log(`This copy has ${plan.ahead.count} newer message${plan.ahead.count === 1 ? '' : 's'}. Nothing changed.`)
+    else console.log('Already up to date. Nothing changed.')
+    console.log(`Continue with:  cd ${quote(plan.destination.cwd)} && claude --resume ${plan.id}`)
+  } catch (err) {
+    if (!(err instanceof ImportStop)) {
+      console.error(`Import failed: ${err.message}`)
+      process.exit(1)
+    }
+    console.error(`Not imported (${err.reason}): ${err.message}`)
+    if (err.reason === 'diverged') {
+      console.error(describeSide('source (other machine)', err.details.source))
+      console.error(describeSide('this machine', err.details.destination))
+      console.error('Nothing changed.')
+    }
+    process.exit(1)
+  }
+}
+
+if (args[0] === 'import') {
+  await cmdImport(args[1])
+  process.exit(0)
 }
 
 if (args[0] === 'get') {

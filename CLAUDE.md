@@ -47,6 +47,17 @@ follow up with `get <id>` on the specific session once you know which one you wa
 Both are read-only, require no running server, and print only JSON to stdout.
 
 
+## Moving a conversation between WSL and Ubuntu
+
+```
+sessions import <id-or-prefix> [--cwd <folder>]    # run on the machine you move TO
+```
+
+Unlike `get` and `search`, this one **writes** (into `~/.claude/projects`, never into a
+mirror). It is built not to lose work: it only adds or updates a copy that is strictly
+behind, backs up what it replaces, and stops without changing anything if both sides
+have new messages or the conversation is open. Details in the README.
+
 ## Rescuing sessions from a Windows/WSL disk that isn't booted
 
 Sessions written inside WSL live in the distro's `ext4.vhdx`, which no `SessionEnd`

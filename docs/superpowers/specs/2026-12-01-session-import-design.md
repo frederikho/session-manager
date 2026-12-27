@@ -1,6 +1,6 @@
 # Import a conversation between WSL and Ubuntu
 
-Status: awaiting approval. Size: small change.
+Status: approved 2026-12-01. Size: small change.
 
 ## Intent
 

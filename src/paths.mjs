@@ -95,6 +95,11 @@ function mirrorLocations() {
   return locations
 }
 
+/** Where Claude Code keeps its state on this machine. */
+export function claudeHome() {
+  return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
+}
+
 /**
  * Every local place sessions live, as {id, label, host, agent, root}.
  * `root` is the projects/ or sessions/ directory itself.
@@ -106,16 +111,15 @@ export function discoverLocations() {
   const localHost = isWindows ? 'Windows' : os.hostname()
   const localPrefix = isWindows ? 'win' : 'local'
 
-  const claudeHome = process.env.CLAUDE_CONFIG_DIR || path.join(localHome, '.claude')
   const codexHome = process.env.CODEX_HOME || path.join(localHome, '.codex')
 
-  if (exists(path.join(claudeHome, 'projects'))) {
+  if (exists(path.join(claudeHome(), 'projects'))) {
     locations.push({
       id: `${localPrefix}-claude`,
       label: `${localHost} · Claude`,
       host: localHost,
       agent: 'claude',
-      root: path.join(claudeHome, 'projects'),
+      root: path.join(claudeHome(), 'projects'),
     })
   }
   if (exists(path.join(codexHome, 'sessions'))) {

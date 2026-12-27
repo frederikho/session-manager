@@ -109,6 +109,34 @@ sessions search <query>           # full-text search across every session. Print
 Both print nothing but the JSON result to stdout and exit — no server needs to be
 running first.
 
+## Continuing a conversation on the other system (WSL ⇄ Ubuntu)
+
+```
+sessions import <id-or-prefix> [--cwd <folder>]
+```
+
+Run it on the machine you are moving **to**; it reads the other machine's mirror
+(`remote/windows-wsl`, `remote/ubuntu-encrypted`) and never writes to it. From WSL:
+`cd /mnt/d/Code/session-manager && node bin/sessions.mjs import <id>`. It prints the
+`cd … && claude --resume <id>` line to use afterwards.
+
+It cannot overwrite work. The copy here is compared with the mirror by message ids
+(bookkeeping lines don't count):
+
+| This machine | Result |
+| --- | --- |
+| No copy | Copied |
+| Behind | Backed up to `~/.claude/session-import-backups/`, then updated |
+| Same or ahead | Nothing changed |
+| Both continued | Nothing changed; both sides' new messages are summarised |
+
+It also refuses if the conversation is open in a running Claude Code, if a transcript
+has an unreadable line (a sync cut off mid-write), or if the project folder does not
+exist here (`/mnt/d` and `/mnt/data1` are treated as the same drive; `--cwd` overrides).
+Old paths inside the conversation are left as they were, so tell Claude about the move.
+Project memory, `/rewind` checkpoints and settings are not carried over. The mirror is only
+as fresh as its last sync. Claude Code only; Codex is not supported. Tests: `npm test`.
+
 ## Running it always (Linux, systemd)
 
 A user service starts the server at login and restarts it if it ever dies, so

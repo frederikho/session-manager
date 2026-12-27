@@ -40,7 +40,7 @@ function parseLines(text, { dropFirst = false, dropLast = false } = {}) {
   return out
 }
 
-function textOf(content) {
+export function textOf(content) {
   if (typeof content === 'string') return content
   if (Array.isArray(content)) {
     return content
