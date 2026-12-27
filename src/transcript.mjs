@@ -104,9 +104,14 @@ function codexMessage(rec) {
  * before any windowing or trimming, so it's a stable identifier: the same
  * message gets the same idx regardless of what window or trim flags a later
  * call uses.
+ *
+ * `textOnly` keeps just what the two sides wrote: no tool calls, tool output,
+ * reasoning, compaction summaries or background-task notices. `last` returns the newest n remaining
+ * messages, by timestamp rather than file position, because compacting a
+ * conversation can write older messages after newer ones.
  */
 export async function readTranscript(file, agent, options = {}) {
-  const { trim = true, fromIdx, toIdx, fromTime, toTime, stopAfterWindow = false } = options
+  const { trim = true, fromIdx, toIdx, fromTime, toTime, stopAfterWindow = false, textOnly = false, last } = options
   const windowed = fromIdx != null || toIdx != null || fromTime != null || toTime != null
   const fromTimeMs = fromTime != null ? Date.parse(fromTime) : null
   const toTimeMs = toTime != null ? Date.parse(toTime) : null
@@ -120,6 +125,8 @@ export async function readTranscript(file, agent, options = {}) {
   const windowMatches = []
   let dropped = 0
   let total = 0
+  let lastAtMs = 0 // stands in for a message without a timestamp of its own
+  const times = new Map()
 
   for await (const line of lines) {
     if (!line.trim()) continue
@@ -135,6 +142,12 @@ export async function readTranscript(file, agent, options = {}) {
     total += 1
 
     if (trim && message.boilerplate) continue
+    if (textOnly) {
+      const text = spokenText(message)
+      // Background-task notices are logged as user turns, but nobody typed them.
+      if (!text || rec.isCompactSummary || (message.role === 'user' && text.trimStart().startsWith('<task-notification>'))) continue
+      message.parts = message.parts.filter((part) => part.kind === 'text')
+    }
     // Once boilerplate:true messages are gone, every survivor reads false —
     // a field with one possible value is pure noise here, so drop it too.
     if (trim && 'boilerplate' in message) delete message.boilerplate
@@ -157,6 +170,12 @@ export async function readTranscript(file, agent, options = {}) {
       const atMs = message.at ? Date.parse(message.at) : null
       if (fromTimeMs != null && (atMs == null || atMs < fromTimeMs)) continue
       if (toTimeMs != null && (atMs == null || atMs > toTimeMs)) continue
+    }
+    if (last != null) {
+      lastAtMs = Date.parse(message.at) || lastAtMs
+      times.set(message, lastAtMs)
+    }
+    if (windowed || last != null) {
       windowMatches.push(message)
       continue
     }
@@ -169,6 +188,12 @@ export async function readTranscript(file, agent, options = {}) {
         dropped += 1
       }
     }
+  }
+
+  if (last != null) {
+    windowMatches.sort((a, b) => times.get(a) - times.get(b) || a.idx - b.idx)
+    const messages = windowMatches.slice(-last)
+    return { messages, total, dropped: windowMatches.length - messages.length, bytes: stat.size }
   }
 
   const messages = windowed ? windowMatches : [...head, ...tail]
@@ -210,19 +235,53 @@ function snippetAround(text, needle, pad = 90) {
 }
 
 /**
- * Full-text scan of one transcript. Streams line by line and only pays for
- * JSON.parse on lines that already contain the needle, so a miss costs little
- * more than a substring scan of the file.
+ * Whether the raw file contains `rawNeedle` (lowercase) anywhere, stopping at the
+ * first occurrence. No line splitting or JSON parsing, so ruling a file out costs
+ * little more than reading it.
+ */
+async function fileContains(file, rawNeedle, { onBytes, signal }) {
+  // latin1 is much cheaper to decode and lowercase, and equivalent for ASCII.
+  const encoding = /^[\x00-\x7f]*$/.test(rawNeedle) ? 'latin1' : 'utf8'
+  const stream = fs.createReadStream(file, { encoding, highWaterMark: 1 << 20 })
+  let carry = '' // a match may straddle two chunks
+  let seen = 0
+  for await (const chunk of stream) {
+    if (signal?.aborted) return false
+    onBytes?.(stream.bytesRead - seen)
+    seen = stream.bytesRead
+    const text = carry + chunk.toLowerCase()
+    if (text.includes(rawNeedle)) return true
+    carry = rawNeedle.length > 1 ? text.slice(1 - rawNeedle.length) : ''
+  }
+  return false
+}
+
+/**
+ * Full-text scan of one transcript. Files that don't contain the needle at all
+ * are ruled out on their raw bytes; only the rest are parsed, every line of them,
+ * because each message has to be numbered.
  */
 export async function searchTranscript(file, agent, needle, { maxSnippets = 200, onBytes, signal } = {}) {
+  // The file holds JSON, where quotes and backslashes are written escaped.
+  const rawNeedle = JSON.stringify(needle).slice(1, -1)
+  let checked = 0
+  const count = onBytes && ((n) => {
+    checked += n
+    onBytes(n)
+  })
+  if (!(await fileContains(file, rawNeedle, { onBytes: count, signal }))) {
+    return { hits: 0, snippets: [], rank: { userHits: 0, wordHits: 0, firstHitIdx: null, firstUserHitIdx: null, records: 0 } }
+  }
+
   const stream = fs.createReadStream(file, { encoding: 'utf8' })
   const lines = readline.createInterface({ input: stream, crlfDelay: Infinity })
 
   // Byte-level progress, so one huge transcript doesn't freeze the progress bar
   // until it is finished.
   if (onBytes) {
-    let seen = 0
+    let seen = checked // already reported by the check above
     stream.on('data', () => {
+      if (stream.bytesRead <= seen) return
       onBytes(stream.bytesRead - seen)
       seen = stream.bytesRead
     })
@@ -256,7 +315,7 @@ export async function searchTranscript(file, agent, needle, { maxSnippets = 200,
     if (!message) continue
     const cur = idx++
 
-    if (!line.toLowerCase().includes(needle)) continue
+    if (!line.toLowerCase().includes(rawNeedle)) continue
     if (message.boilerplate) continue // hidden in the plain view, so never a jump target
     const text = spokenText(message)
     const lower = text.toLowerCase()

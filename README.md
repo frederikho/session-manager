@@ -90,23 +90,32 @@ sessions --no-open     # don't launch a browser
 
 ### Looking up a conversation from an agent
 
-Two subcommands exist specifically so another agent (Claude Code, Codex, ...) can pull
-one conversation, or search across all of them, without piping the entire `--json` scan
+Three subcommands exist specifically so another agent (Claude Code, Codex, ...) can pull
+one conversation, list a project's, or search across all of them, without piping the entire `--json` scan
 through `jq` and without loading full transcripts it doesn't need:
 
 ```
+sessions list                     # recent conversations, newest first, without text
+  --project <text>                # folder contains this text
+  --host <name>  --limit <n>      # (default 20)
+
 sessions get <id-or-prefix>       # one session's transcript as JSON, by full id or prefix,
                                    # searched across every location — local, WSL, SSH
                                    # mirrors, shared. Errors with a candidate list if the
-                                   # prefix is ambiguous, never guesses.
+                                   # prefix is ambiguous, never guesses. Several copies
+                                   # of one conversation: shows the most complete one
+                                   # and lists the rest under otherCopies.
+  --last <n>                      # only the newest n messages, in time order
+  --text-only                     # no tool calls, tool output or reasoning
+  --host <name> --project <text>  # only consider copies there
 
 sessions search <query>           # full-text search across every session. Prints a
   --host <name>                   # compact hit per session (title, host, up to 5
-  --limit <n>   (default 20)      # snippets) — not full transcripts, so results stay
-                                   # small even across many hosts and hits.
+  --project <text>                # snippets) — not full transcripts, so results stay
+  --limit <n>   (default 20)      # small even across many hosts and hits.
 ```
 
-Both print nothing but the JSON result to stdout and exit — no server needs to be
+All print nothing but the JSON result to stdout and exit — no server needs to be
 running first.
 
 ## Continuing a conversation on the other system (WSL ⇄ Ubuntu)

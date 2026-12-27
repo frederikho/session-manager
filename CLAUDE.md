@@ -12,20 +12,41 @@ GUI server and don't pipe `sessions --json` through `jq` to filter it yourself; 
 these exist precisely to avoid that:
 
 ```
+sessions list [--project <text>] [--host <name>] [--limit <n>]
+                                 # -> recent conversations, newest first, no text
 sessions get <id-or-prefix>     # -> { session, transcript } for exactly that session
+  [--last <n>]                    only the newest n messages, in time order
+  [--text-only]                   only what user and assistant wrote (no tool calls,
+                                   tool output or reasoning)
+  [--host <name>] [--project <text>]
+                                   only consider copies there
   [--full]                        include boilerplate messages + the model field
                                    (both are stripped by default to save context)
   [--from-idx <n>] [--to-idx <n>]
   [--from-time <iso>] [--to-time <iso>]
                                    slice by idx or timestamp instead of the default
                                    head+tail sample; combinable with --full
-sessions search "<query>" [--host <name>] [--limit <n>]
+sessions search "<query>" [--project <text>] [--host <name>] [--limit <n>]
                                  # -> compact per-session snippets across every host
 ```
+
+If `sessions` is not found, run `node bin/sessions.mjs …` from this repo's folder instead
+(`npm link` there installs the command; it is per Node version).
+
+**"Where did we leave off with project X?"** — `sessions list --project X`, then
+`sessions get <id> --last 15 --text-only` on the newest few. No search needed. `--project`
+matches part of the folder path or name, so use the folder's name rather than a full path:
+the same project is under `/mnt/d` in WSL and `/mnt/data1` on Ubuntu.
+
+An unfiltered `search` reads several GB and can take around half a minute or more. Pass
+`--project` or `--host` when you can, and don't loop over many queries.
 
 `get` searches every location (this machine, WSL distros, SSH mirrors, shared folder) by
 id, so a session id from another machine's conversation still resolves here. If the
 prefix is ambiguous it prints the candidates instead of guessing — pass a longer prefix.
+If one conversation exists as several files (a renamed project, a mirror), `get` shows the
+most complete one and lists the rest under `otherCopies`. `messagesNotShownHere` above 0
+there means the copies diverged; use `--host`/`--project` to read the other one.
 
 By default `get` drops boilerplate messages (injected skill text, CLAUDE.md dumps,
 system reminders — harness plumbing, not conversation content) and omits the
@@ -44,7 +65,7 @@ before deciding whether the default sample is enough.
 `search` returns snippets, not full transcripts, so it stays small even with many hits;
 follow up with `get <id>` on the specific session once you know which one you want.
 
-Both are read-only, require no running server, and print only JSON to stdout.
+All three are read-only, require no running server, and print only JSON to stdout.
 
 
 ## Moving a conversation between WSL and Ubuntu
@@ -53,7 +74,7 @@ Both are read-only, require no running server, and print only JSON to stdout.
 sessions import <id-or-prefix> [--cwd <folder>]    # run on the machine you move TO
 ```
 
-Unlike `get` and `search`, this one **writes** (into `~/.claude/projects`, never into a
+Unlike `list`, `get` and `search`, this one **writes** (into `~/.claude/projects`, never into a
 mirror). It is built not to lose work: it only adds or updates a copy that is strictly
 behind, backs up what it replaces, and stops without changing anything if both sides
 have new messages or the conversation is open. Details in the README.
